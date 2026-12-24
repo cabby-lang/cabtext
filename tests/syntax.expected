@@ -1,0 +1,55 @@
+== hello.cby (Cabby)
+  use gui  -> keyword:use
+  int main {  -> type:int
+  	println "hi", 42 // greet  -> string:"hi" number:42 comment:// greet
+  	list str Names = {"a"}  -> type:list type:str string:"a"
+  	return draw(1.5) /* x  -> keyword:return function:draw number:1.5 comment:/* x  [comment]
+== main.c (C)
+  #include <stdio.h>  -> preproc:#include  string:<stdio.h>
+  static int count = 0x1F; /* a  -> type:static type:int number:0x1F comment:/* a  [comment]
+  comment */ char *s = "q\"x";  -> comment:comment */ type:char string:"q\"x"
+  int main(void) { return NULL; }  -> type:int function:main type:void keyword:return constant:NULL
+== run.sh (Shell)
+  #!/bin/sh  -> comment:#!/bin/sh
+  if [ -z "$HOME" ]; then echo ${USER} # who  -> keyword:if string:"$HOME" keyword:then keyword:echo variable:${USER} comment:# who
+  fi  -> keyword:fi
+== app.conf (Config)
+  # a comment  -> comment:# a comment
+  [General]  -> section:[General]
+  size = 12  -> key:size number:12
+  dark: true  -> key:dark constant:true
+== page.html (HTML)
+  <!DOCTYPE html>  -> preproc:<!DOCTYPE attribute:html tag:>
+  <a href="x.html" class='big'>Go &amp; see</a> <!-- note  -> tag:<a attribute:href string:"x.html" attribute:class string:'big' tag:> constant:&amp; tag:</a tag:> comment:<!-- note  [comment]
+  still -->  -> comment:still -->
+  <img src="p.png"  -> tag:<img attribute:src string:"p.png"  [tag]
+    alt="pic">  -> attribute:alt string:"pic" tag:>
+== notes.md (Markdown)
+  # Title  -> heading:# Title
+  Some **bold**, *em* and `code` [link](http://x)  -> strong:**bold** emphasis:*em* code:`code` link:[link] string:(http://x)
+  - item  -> list:-
+  1. first  -> list:1.
+  > quoted  -> quote:> quoted
+  ```  -> code:```  [fence]
+  int x;  -> code:int x;  [fence]
+  ```  -> code:```
+== data.json (JSON)
+  {"name": "Tom", "age": 40, "ok": true}  -> key:"name" string:"Tom" key:"age" number:40 key:"ok" constant:true
+== style.css (CSS)
+  body { color: #fff; margin: 4px; } /* c */  -> key:color number:#fff key:margin number:4px comment:/* c */
+== change.diff (Diff)
+  --- a/x  -> heading:--- a/x
+  +++ b/x  -> heading:+++ b/x
+  @@ -1 +1 @@  -> keyword:@@ -1 +1 @@
+  -old  -> removed:-old
+  +new  -> added:+new
+   same  ->
+== Makefile (Makefile)
+  CC ?= clang  -> key:CC
+  all: $(BIN)  -> key:all variable:$(BIN)
+  	$(CC) -o $@ main.c  -> variable:$(CC) variable:$@
+== script (Python)
+  #!/usr/bin/env python3  -> comment:#!/usr/bin/env python3
+  def f(x): return None # c  -> keyword:def function:f keyword:return constant:None comment:# c
+== readme.txt (Plain text)
+  just text  ->
