@@ -1,0 +1,35 @@
+// syntax.cby -- the highlighter on its own: each line's parts, as kind:text,
+// for a line or two of each language (tests/syntax.expected)
+use local ../src/syntax
+
+void show const str &File, const list str &Lines {
+	language L = language_for File, Lines.length > 0 ? Lines[0] : ""
+	println "== " + File + " (" + L.Name + ")"
+	str State = ""
+	list span Spans
+	for Line in Lines {
+		State = highlight L, Line, State, Spans
+		str Said = ""
+		for S in Spans {
+			str Part = Line[S.From to S.Upto - 1]
+			Said = Said + " " + S.Kind + ":" + Part
+		}
+		println "  " + Line + "  ->" + Said + (State.length > 0 ? "  [" + State + "]" : "")
+	}
+}
+
+int main {
+	show "hello.cby", {"use gui", "int main {", "\tprintln \"hi\", 42 // greet", "\tlist str Names = {\"a\"}", "\treturn draw(1.5) /* x"}
+	show "main.c", {"#include <stdio.h>", "static int count = 0x1F; /* a", "comment */ char *s = \"q\\\"x\";", "int main(void) { return NULL; }"}
+	show "run.sh", {"#!/bin/sh", "if [ -z \"$HOME\" ]; then echo ${USER} # who", "fi"}
+	show "app.conf", {"# a comment", "[General]", "size = 12", "dark: true"}
+	show "page.html", {"<!DOCTYPE html>", "<a href=\"x.html\" class='big'>Go &amp; see</a> <!-- note", "still -->", "<img src=\"p.png\"", "  alt=\"pic\">"}
+	show "notes.md", {"# Title", "Some **bold**, *em* and `code` [link](http://x)", "- item", "1. first", "> quoted", "```", "int x;", "```"}
+	show "data.json", {"{\"name\": \"Tom\", \"age\": 40, \"ok\": true}"}
+	show "style.css", {"body { color: #fff; margin: 4px; } /* c */"}
+	show "change.diff", {"--- a/x", "+++ b/x", "@@ -1 +1 @@", "-old", "+new", " same"}
+	show "Makefile", {"CC ?= clang", "all: $(BIN)", "\t$(CC) -o $@ main.c"}
+	show "script", {"#!/usr/bin/env python3", "def f(x): return None # c"}
+	show "readme.txt", {"just text"}
+	return 0
+}

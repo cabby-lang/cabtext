@@ -1,0 +1,1505 @@
+// CabText: a plain text editor for the Cabpatch suite, in Cabby. Code and
+// config files coloured by their language's rules (syntax.cby: Cabby, C,
+// C++, shell, Python, JavaScript, CSS, JSON, HTML, XML, Markdown, config
+// files, YAML, Makefiles, diffs), line numbers, open, save and print.
+//
+//	cabtext [FILE]
+//
+// The keys: the arrows (with Ctrl, a word at a time; with Shift, choosing),
+// Home and End, Page Up and Down, Ctrl+Home and Ctrl+End; Ctrl+A all;
+// Ctrl+C, Ctrl+X, Ctrl+V; Ctrl+Z and Ctrl+Y (or Ctrl+Shift+Z); Ctrl+F finds
+// (Enter the next, Shift+Enter the one before, Escape closes it); Ctrl+G
+// goes to a line; Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save
+// as, Ctrl+P print; Ctrl+plus and Ctrl+minus the text's size; Tab and
+// Shift+Tab indent and take it back (a line, or every line chosen).
+//
+// What's changed and not saved is kept as it's typed (in
+// ~/.local/share/cabtext/unsaved), so closing the window loses nothing: the
+// file opened again offers it back.
+//
+// Its settings (Cabsettings' Programs page, use settings): the text's size,
+// and how wide a tab is.
+
+use gui
+use look
+use files
+use directories
+use settings
+use shell
+use time
+use hashes
+use local syntax
+
+const int TOP_H = 48          // the bar along the top: the file's name, Open, Save, Print
+const int STATUS_H = 30       // along the foot: where the caret is, the language
+const int PAD = 10            // between the text and its card's edge
+
+// a change, for Ctrl+Z: at Line and Col, Removed taken out and Added put in
+struct edit {
+	long Line
+	long Col
+	str Removed
+	str Added
+	long Group                // (typing in a row: undone together)
+}
+
+// a place on the screen that does something when clicked
+struct zone {
+	double X
+	double Y
+	double W
+	double H
+	str What
+}
+
+object cabtext : gui.window {
+	gui.canvas C
+	list str Lines
+	list str States            // the highlighter's state at each line's start ("": none)
+	long StatesGood            // (how many of States are right: those after an edit, worked out again)
+	language Lang
+	str Path                   // the file ("": a new one, not saved yet)
+	bool Changed
+	long Line                  // the caret: its line, and its byte in it
+	long Col
+	long AnchorLine            // the choice's other end (the same as the caret: nothing chosen)
+	long AnchorCol
+	long WantCol               // (going up and down: the column it was in)
+	long Top                   // the first line shown
+	double Left                // how far it's scrolled sideways, in pixels
+	list edit Undos
+	list edit Redos
+	long Group
+	bool Typing                // (the last change was a letter typed: the next joins it)
+	double Size                // the text's size
+	int TabWidth
+	double CharW               // a character's width, and a line's height
+	double LineH
+	list zone Zones
+	bool Dragging
+	str Said                   // a word in the status ("Saved", "Can't save there")
+	long SaidAt
+	// finding, and going to a line
+	str Asking                 // "find", "line" or "" (the box at the foot)
+	str Asked                  // what's typed in it
+	str Found                  // what was found last (shown in every line)
+	// what's not saved, kept as it's typed
+	long KeepDue               // when it's next written (0: nothing to write)
+	bool Offering              // the unsaved changes from last time, offered back
+	str OfferedText
+	bool CaretOn = true        // the caret shown
+	str Opening                // the file to open as it starts (cabtext FILE)
+
+	void build {
+		set_title "CabText"
+		set_size 900, 680
+		set_background "transparent"
+		if !look.cards {
+			set_margin 0
+		}
+		Size = settings.number "cabtext", "size", 14
+		Size = Size < 8.0 ? 8.0 : (Size > 36.0 ? 36.0 : Size)
+		TabWidth = settings.number "cabtext", "tab", 4
+		TabWidth = TabWidth < 1 ? 1 : (TabWidth > 16 ? 16 : TabWidth)
+		C = add_canvas 0, 0
+		C.on_draw draw
+		C.on_click clicked
+		C.on_mouse_move moved
+		C.on_release released
+		C.on_wheel wheeled
+		C.set_typing true
+		on_text typed
+		on_key keyed
+		every time.milliseconds(500), tick
+		Lines.add ""
+		Lang = plain_language
+		if Opening.length > 0 {
+			str File = Opening.copy
+			open_file File
+		}
+	}
+
+	// ---- the file
+
+	void open_file const str &File {
+		if !files.exists(File) {
+			// (a new file, by that name: saved there)
+			Lines.clear
+			Lines.add ""
+			Path = File.copy
+		} else {
+			str Text = files.read File else {
+				say "That file can't be read"
+				return
+			}
+			set_text Text
+			Path = File.copy
+		}
+		Changed = false
+		Undos.clear
+		Redos.clear
+		Lang = language_for Path, Lines[0]
+		Line = 0
+		Col = 0
+		AnchorLine = 0
+		AnchorCol = 0
+		Top = 0
+		Left = 0.0
+		named
+		// (changes not saved, from last time: offered back)
+		str Kept = keep_file
+		Offering = false
+		if files.exists Kept {
+			str Was = files.read Kept else {
+				return
+			}
+			if Was != text {
+				Offering = true
+				OfferedText = Was.copy
+			} else {
+				files.delete Kept else {
+					return
+				}
+			}
+		}
+		C.redraw
+	}
+
+	void set_text const str &Text {
+		Lines = Text.split "\n"
+		if Lines.length == 0 {
+			Lines.add ""
+		}
+		// (Windows' line ends: \r taken off; a file's last line end isn't a line)
+		for I in Lines.length {
+			if Lines[I].ends_with "\r" {
+				str Was = Lines[I].copy
+				Lines[I] = Was[0 to Was.length - 2]
+			}
+		}
+		if Lines.length > 1 && Lines[Lines.length - 1] == "" && Text.ends_with("\n") {
+			long LastLines = Lines.length - 1
+			Lines.remove_at LastLines
+		}
+		States.clear
+		StatesGood = 0
+	}
+
+	// all of it, a line end after each line
+	str text {
+		str All = Lines.join "\n"
+		return All + "\n"
+	}
+
+	void named {
+		str Name = Path == "" ? "Untitled" : name_of(Path)
+		set_title (Changed ? "• " : "") + Name + " · CabText"
+	}
+
+	void save_to const str &File {
+		files.write File, text else {
+			say "Can't save there"
+			return
+		}
+		// (the unsaved copy of what it was before, if it had another name)
+		forget_kept
+		Path = File.copy
+		Changed = false
+		Lang = language_for Path, Lines[0]
+		States.clear
+		StatesGood = 0
+		forget_kept
+		named
+		say "Saved"
+	}
+
+	void save {
+		if Path == "" {
+			save_as
+			return
+		}
+		str Where = Path.copy
+		save_to Where
+	}
+
+	void save_as {
+		ask_save_file Path == "" ? "untitled.txt" : Path, save_chosen
+	}
+
+	void save_chosen {
+		save_to chosen_file
+	}
+
+	void open_asked {
+		ask_open_file open_chosen
+	}
+
+	void open_chosen {
+		open_file chosen_file
+	}
+
+	void new_file {
+		if Changed {
+			keep_now
+		}
+		Path = ""
+		Lines.clear
+		Lines.add ""
+		States.clear
+		StatesGood = 0
+		Changed = false
+		Undos.clear
+		Redos.clear
+		Lang = plain_language
+		Line = 0
+		Col = 0
+		AnchorLine = 0
+		AnchorCol = 0
+		Top = 0
+		Left = 0.0
+		Offering = false
+		named
+		C.redraw
+	}
+
+	// printed as it is now (not saved first: a copy is printed)
+	void print_asked {
+		str Run = shell.has("XDG_RUNTIME_DIR") ? shell.get("XDG_RUNTIME_DIR") : "/tmp"
+		str Name = Path == "" ? "untitled.txt" : name_of(Path)
+		str Copy = Run + "/cabtext-print-" + Name
+		files.write Copy, text else {
+			say "Can't print it"
+			return
+		}
+		ask_print Copy, printed
+	}
+
+	void printed {
+		say "Sent to the printer"
+	}
+
+	// ---- what's not saved, kept as it's typed
+
+	str keep_file {
+		str Base = shell.has("XDG_DATA_HOME") ? shell.get("XDG_DATA_HOME") : directories.home + "/.local/share"
+		str Key = Path == "" ? "untitled" : hashes.sha256(Path)[0 to 15]
+		return Base + "/cabtext/unsaved/" + Key + ".txt"
+	}
+
+	void keep_now {
+		KeepDue = 0
+		str F = keep_file
+		str Dir = F[0 to F.length - 1 - name_of(F).length - 1]
+		directories.make Dir else {
+			return
+		}
+		files.write F, text else {
+			return
+		}
+	}
+
+	void forget_kept {
+		KeepDue = 0
+		str F = keep_file
+		if files.exists F {
+			files.delete F else {
+				return
+			}
+		}
+	}
+
+	void restore_offered {
+		str Was = OfferedText.copy
+		set_text Was
+		Offering = false
+		Changed = true
+		Undos.clear
+		Redos.clear
+		Line = 0
+		Col = 0
+		AnchorLine = 0
+		AnchorCol = 0
+		named
+		say "Your unsaved changes are back"
+		C.redraw
+	}
+
+	void discard_offered {
+		Offering = false
+		forget_kept
+		C.redraw
+	}
+
+	void tick {
+		long Now = gui.now_ms
+		if KeepDue > 0 && Now >= KeepDue {
+			keep_now
+		}
+		// (the caret doesn't blink: drawn again only as something changes,
+		// so it costs nothing while it's only looked at)
+		if Said != "" && Now - SaidAt > 3000 {
+			Said = ""
+			C.redraw
+		}
+	}
+
+	void say const str &Words {
+		Said = Words.copy
+		SaidAt = gui.now_ms
+		C.redraw
+	}
+
+	// ---- the text: taking out and putting in, each kept for Ctrl+Z
+
+	// what's between two places, a line end between lines
+	str between long L1, long C1, long L2, long C2 {
+		if L1 == L2 {
+			return C2 > C1 ? Lines[L1][C1 to C2 - 1] : ""
+		}
+		str Out = Lines[L1].length > C1 ? Lines[L1][C1 to Lines[L1].length - 1] : ""
+		for L in L1 + 1 to L2 - 1 {
+			Out = Out + "\n" + Lines[L]
+		}
+		str Last = C2 > 0 ? Lines[L2][0 to C2 - 1] : ""
+		return Out + "\n" + Last
+	}
+
+	// takes out from one place to another (the first before the second)
+	void take_out long L1, long C1, long L2, long C2 {
+		str Before = C1 > 0 ? Lines[L1][0 to C1 - 1] : ""
+		str After = C2 < Lines[L2].length ? Lines[L2][C2 to Lines[L2].length - 1] : ""
+		Lines[L1] = Before + After
+		long Gone = L2 - L1
+		for I in Gone {
+			Lines.remove_at L1 + 1
+		}
+		changed_from L1
+	}
+
+	// puts Text in at a place; where it ends
+	void put_in long L, long C0, const str &Text, long &EndLine, long &EndCol {
+		str Before = C0 > 0 ? Lines[L][0 to C0 - 1] : ""
+		str After = C0 < Lines[L].length ? Lines[L][C0 to Lines[L].length - 1] : ""
+		list str Parts = Text.split "\n"
+		if Parts.length == 0 {
+			Parts.add ""
+		}
+		if Parts.length == 1 {
+			Lines[L] = Before + Parts[0] + After
+			EndLine = L
+			EndCol = Before.length + Parts[0].length
+		} else {
+			Lines[L] = Before + Parts[0]
+			for I in 1 to Parts.length - 1 {
+				Lines.insert L + I, Parts[I].copy
+			}
+			long LastAt = L + Parts.length - 1
+			EndLine = LastAt
+			EndCol = Lines[LastAt].length
+			Lines[LastAt] = Lines[LastAt] + After
+		}
+		changed_from L
+	}
+
+	void changed_from long L {
+		if StatesGood > L + 1 {
+			StatesGood = L + 1
+		}
+		if !Changed {
+			Changed = true
+			named
+		}
+		KeepDue = gui.now_ms + 1500
+	}
+
+	// the choice taken out and Text put in its place (or at the caret), kept for Ctrl+Z
+	void replace_with const str &Text, bool Typed {
+		long L1 = Line
+		long C1 = Col
+		long L2 = AnchorLine
+		long C2 = AnchorCol
+		if L2 < L1 || (L2 == L1 && C2 < C1) {
+			L1 = AnchorLine
+			C1 = AnchorCol
+			L2 = Line
+			C2 = Col
+		}
+		str Removed = between L1, C1, L2, C2
+		if Removed.length == 0 && Text.length == 0 {
+			return
+		}
+		if Removed.length > 0 {
+			take_out L1, C1, L2, C2
+		}
+		long EndL = L1
+		long EndC = C1
+		if Text.length > 0 {
+			put_in L1, C1, Text, EndL, EndC
+		}
+		// (letters typed one after another, the same word: one undo)
+		bool Join = Typed && Typing && Removed.length == 0 && Undos.length > 0 && Text != " " && Text != "\n"
+		if Join {
+			edit Last = Undos[Undos.length - 1].copy
+			list str LastParts = Last.Added.split "\n"
+			long LastEndLine = Last.Line + LastParts.length - 1
+			long LastEndCol = LastParts.length == 1 ? Last.Col + Last.Added.length : LastParts[LastParts.length - 1].length
+			Join = LastEndLine == L1 && LastEndCol == C1
+		}
+		if !Join {
+			Group++
+		}
+		Undos.add edit{.Line = L1, .Col = C1, .Removed = Removed, .Added = Text.copy, .Group = Group}
+		Redos.clear
+		Typing = Typed
+		Line = EndL
+		Col = EndC
+		AnchorLine = EndL
+		AnchorCol = EndC
+		WantCol = visual_col Line, Col
+		show_caret
+	}
+
+	void undo {
+		if Undos.length == 0 {
+			say "Nothing to undo"
+			return
+		}
+		long G = Undos[Undos.length - 1].Group
+		while Undos.length > 0 && Undos[Undos.length - 1].Group == G {
+			edit E = Undos[Undos.length - 1].copy
+			long LastUndos = Undos.length - 1
+			Undos.remove_at LastUndos
+			// (what was put in, taken out; what was taken out, put back)
+			list str Parts = E.Added.split "\n"
+			long EndLine = E.Line + (Parts.length > 0 ? Parts.length - 1 : 0)
+			long EndCol = Parts.length <= 1 ? E.Col + E.Added.length : Parts[Parts.length - 1].length
+			if E.Added.length > 0 {
+				take_out E.Line, E.Col, EndLine, EndCol
+			}
+			long EndL = E.Line
+			long EndC = E.Col
+			if E.Removed.length > 0 {
+				put_in E.Line, E.Col, E.Removed, EndL, EndC
+			}
+			Line = EndL
+			Col = EndC
+			AnchorLine = E.Line
+			AnchorCol = E.Col
+			Redos.add E
+		}
+		Typing = false
+		show_caret
+	}
+
+	void redo {
+		if Redos.length == 0 {
+			say "Nothing to redo"
+			return
+		}
+		long G = Redos[Redos.length - 1].Group
+		while Redos.length > 0 && Redos[Redos.length - 1].Group == G {
+			edit E = Redos[Redos.length - 1].copy
+			long LastRedos = Redos.length - 1
+			Redos.remove_at LastRedos
+			list str Parts = E.Removed.split "\n"
+			long EndLine = E.Line + (Parts.length > 0 ? Parts.length - 1 : 0)
+			long EndCol = Parts.length <= 1 ? E.Col + E.Removed.length : Parts[Parts.length - 1].length
+			if E.Removed.length > 0 {
+				take_out E.Line, E.Col, EndLine, EndCol
+			}
+			long EndL = E.Line
+			long EndC = E.Col
+			if E.Added.length > 0 {
+				put_in E.Line, E.Col, E.Added, EndL, EndC
+			}
+			Line = EndL
+			Col = EndC
+			AnchorLine = EndL
+			AnchorCol = EndC
+			Undos.add E
+		}
+		Typing = false
+		show_caret
+	}
+
+	// ---- choosing
+
+	bool chosen_any {
+		return Line != AnchorLine || Col != AnchorCol
+	}
+
+	str chosen_text {
+		if !chosen_any {
+			return ""
+		}
+		if Line < AnchorLine || (Line == AnchorLine && Col < AnchorCol) {
+			return between Line, Col, AnchorLine, AnchorCol
+		}
+		return between AnchorLine, AnchorCol, Line, Col
+	}
+
+	// the caret moved to a place: choosing (Shift, or dragging), or not
+	void move_to long L, long C0, bool Choosing {
+		L = L < 0 ? 0 : (L >= Lines.length ? Lines.length - 1 : L)
+		C0 = C0 < 0 ? 0 : (C0 > Lines[L].length ? Lines[L].length : C0)
+		Line = L
+		Col = C0
+		if !Choosing {
+			AnchorLine = L
+			AnchorCol = C0
+		}
+		Typing = false
+		CaretOn = true
+		show_caret
+	}
+
+	// ---- where things are
+
+	// the column a byte of a line is shown in (tabs to the next stop; a
+	// letter of several bytes, one column)
+	long visual_col long L, long Byte {
+		str T = Lines[L].copy
+		long Col0 = 0
+		long Upto = Byte < T.length ? Byte : T.length
+		for I in Upto {
+			char Ch = T[I]
+			if Ch == '\t' {
+				Col0 = (Col0 / TabWidth + 1) * TabWidth
+			} else if ((int)Ch & 0xC0) != 0x80 {
+				Col0++
+			}
+		}
+		return Col0
+	}
+
+	// the byte of a line at a column (the nearest letter's start)
+	long byte_at long L, long Want {
+		str T = Lines[L].copy
+		long Col0 = 0
+		long I = 0
+		while I < T.length {
+			char Ch = T[I]
+			long Next = Ch == '\t' ? (Col0 / TabWidth + 1) * TabWidth : Col0 + 1
+			if Want < (Col0 + Next + 1) / 2 + (Next > Col0 + 1 ? 0 : 0) && Want <= Col0 {
+				return I
+			}
+			if Want < Next {
+				// (nearer its start or its end)
+				return Want - Col0 <= Next - Want ? I : next_letter(T, I)
+			}
+			Col0 = Next
+			I = next_letter T, I
+		}
+		return T.length
+	}
+
+	// tabs as spaces, for drawing part of a line that starts at a column
+	str shown_part const str &T, long From, long Upto, long StartCol {
+		str Out = ""
+		long Col0 = StartCol
+		long I = From
+		while I < Upto {
+			char Ch = T[I]
+			if Ch == '\t' {
+				long Next = (Col0 / TabWidth + 1) * TabWidth
+				Out = Out + " ".repeat((int)(Next - Col0))
+				Col0 = Next
+				I++
+			} else {
+				long N = next_letter T, I
+				str Letter = T[I to N - 1]
+				Out = Out + Letter
+				Col0++
+				I = N
+			}
+		}
+		return Out
+	}
+
+	double text_x {
+		return gutter_w + (double)PAD
+	}
+
+	double text_top {
+		return (double)TOP_H + look.gap + (double)PAD
+	}
+
+	double text_h {
+		return (double)C.height - text_top - (double)PAD - (double)STATUS_H - look.gap - (Asking != "" ? 38.0 : 0.0) - (Offering ? 44.0 : 0.0)
+	}
+
+	long lines_shown {
+		long N = (long)(text_h / LineH)
+		return N < 1 ? 1 : N
+	}
+
+	double gutter_w {
+		long Digits = Lines.length.text.length
+		Digits = Digits < 3 ? 3 : Digits
+		return (double)PAD + (double)Digits * CharW + 14.0
+	}
+
+	// the caret kept on the screen
+	void show_caret {
+		long Shown = lines_shown
+		if Line < Top {
+			Top = Line
+		} else if Line >= Top + Shown {
+			Top = Line - Shown + 1
+		}
+		double X = (double)visual_col(Line, Col) * CharW
+		double Room = (double)C.width - text_x - (double)PAD * 2.0
+		if X - Left > Room - CharW * 2.0 {
+			Left = X - Room + CharW * 4.0
+		} else if X < Left {
+			Left = X - CharW * 4.0
+		}
+		Left = Left < 0.0 ? 0.0 : Left
+		C.redraw
+	}
+
+	// ---- drawing
+
+	str colour_of const str &Kind {
+		if Kind == "keyword" || Kind == "tag" || Kind == "heading" || Kind == "link" || Kind == "key" {
+			return ACCENT.copy
+		} else if Kind == "type" || Kind == "attribute" || Kind == "section" || Kind == "preproc" {
+			return WARM.copy
+		} else if Kind == "string" || Kind == "code" || Kind == "added" {
+			return GOOD.copy
+		} else if Kind == "number" || Kind == "constant" || Kind == "variable" {
+			return NEEDS_YOU.copy
+		} else if Kind == "comment" || Kind == "quote" || Kind == "list" {
+			return SUBTEXT.copy
+		} else if Kind == "removed" {
+			return DANGER.copy
+		}
+		return TEXT.copy
+	}
+
+	bool bold_kind const str &Kind {
+		return Kind == "heading" || Kind == "strong" || Kind == "section" || Kind == "function" || Kind == "keyword"
+	}
+
+	str mono {
+		return "Mono " + ((int)Size).text
+	}
+
+	str mono_bold {
+		return "Mono Bold " + ((int)Size).text
+	}
+
+	// the highlighter's state at a line's start, worked out up to it
+	str state_at long L {
+		while States.length < Lines.length {
+			States.add ""
+		}
+		while States.length > Lines.length {
+			long LastStates = States.length - 1
+			States.remove_at LastStates
+		}
+		if StatesGood < 1 {
+			States[0] = ""
+			StatesGood = 1
+		}
+		list span Spans
+		while StatesGood <= L {
+			long At = StatesGood - 1
+			str Next = highlight Lang, Lines[At], States[At], Spans
+			States[StatesGood] = Next
+			StatesGood++
+		}
+		return States[L].copy
+	}
+
+	void zone_add double X, double Y, double W, double H, const str &What {
+		Zones.add zone{.X = X, .Y = Y, .W = W, .H = H, .What = What.copy}
+	}
+
+	void draw {
+		Zones.clear
+		C.fill_with look.window_fill
+		C.set_font mono
+		CharW = C.text_width("MMMMMMMMMM") / 10.0
+		LineH = (double)(int)(Size * 1.55)
+		double W = (double)C.width
+		double H = (double)C.height
+		double G = look.gap
+		draw_top W
+		// the text's card
+		double Y0 = (double)TOP_H + G
+		double Bottom = H - (double)STATUS_H - G
+		look.card_at C, 0.0, Y0, W, Bottom - Y0
+		double Y = Y0
+		if Offering {
+			draw_offer W, Y
+			Y += 44.0
+		}
+		draw_text W, Y, Bottom
+		if Asking != "" {
+			draw_asking W, Bottom
+		}
+		draw_status W, H - (double)STATUS_H
+	}
+
+	void draw_top double W {
+		look.card_at C, 0.0, 0.0, W, (double)TOP_H
+		C.set_font "Sans Bold 14"
+		C.set_color TEXT
+		str Name = Path == "" ? "Untitled" : name_of(Path)
+		C.write 16.0, 15.0, look.fitted(C, (Changed ? "• " : "") + Name, W - 360.0)
+		// Open, Save, Print, Find: the words, as buttons
+		list str Words = {"Find", "Print", "Save", "Open"}
+		list str Whats = {"find", "print", "save", "open"}
+		double X = W - 8.0
+		C.set_font "Sans 13"
+		for I in Words.length {
+			double Bw = C.text_width(Words[I]) + 24.0
+			X -= Bw
+			look.button C, X, 8.0, Bw, Words[I], BORDER, TEXT
+			zone_add X, 8.0, Bw, 32.0, Whats[I]
+			X -= 6.0
+		}
+	}
+
+	void draw_offer double W, double Y {
+		C.set_color NEEDS_YOU
+		C.fill_round_rectangle 8.0, Y + 6.0, W - 16.0, 34.0, look.control_radius
+		C.set_font "Sans 13"
+		C.set_color ON_ACCENT
+		C.write 20.0, Y + 14.0, "There are changes to this file from last time that weren't saved."
+		C.set_font "Sans Bold 13"
+		double Bx = W - 16.0
+		list str Words = {"Discard", "Restore"}
+		list str Whats = {"discard", "restore"}
+		for I in Words.length {
+			double Bw = C.text_width(Words[I]) + 20.0
+			Bx -= Bw
+			look.button C, Bx, Y + 9.0, Bw, Words[I], I == 1 ? ACCENT.copy : CARD.copy, I == 1 ? ON_ACCENT.copy : TEXT.copy
+			zone_add Bx, Y + 9.0, Bw, 28.0, Whats[I]
+			Bx -= 6.0
+		}
+	}
+
+	void draw_text double W, double Y0, double Bottom {
+		double Gx = gutter_w
+		double Tx = text_x
+		double Ty = Y0 + (double)PAD
+		long Shown = lines_shown + 1
+		C.clip 0.0, Y0, W, Bottom - Y0 - (Asking != "" ? 38.0 : 0.0)
+		// the gutter's line between it and the text
+		C.set_color BORDER
+		C.fill_rectangle Gx, Y0 + 6.0, 1.0, Bottom - Y0 - 12.0
+		long L1 = Line
+		long C1 = Col
+		long L2 = AnchorLine
+		long C2 = AnchorCol
+		if L2 < L1 || (L2 == L1 && C2 < C1) {
+			L1 = AnchorLine
+			C1 = AnchorCol
+			L2 = Line
+			C2 = Col
+		}
+		bool Any = chosen_any
+		list span Spans
+		for K in Shown {
+			long L = Top + K
+			if L >= Lines.length {
+				break
+			}
+			double Y = Ty + (double)K * LineH
+			// the current line, faintly
+			if L == Line && !Any {
+				C.set_color FIELD
+				C.fill_rectangle Gx + 1.0, Y - 2.0, W - Gx - 1.0, LineH
+			}
+			// its number
+			C.set_font mono
+			C.set_color L == Line ? TEXT.copy : FAINT.copy
+			str Num = (L + 1).text
+			C.write Gx - 10.0 - C.text_width(Num), Y, Num
+			C.clip Gx + 1.0, Y0, W - Gx - 1.0, Bottom - Y0 - (Asking != "" ? 38.0 : 0.0)
+			// what's chosen on it
+			if Any && L >= L1 && L <= L2 {
+				long From = L == L1 ? visual_col(L, C1) : 0
+				long Upto = L == L2 ? visual_col(L, C2) : visual_col(L, Lines[L].length) + 1
+				C.set_color ACCENT
+				C.fill_rectangle Tx + (double)From * CharW - Left, Y - 2.0, (double)(Upto - From) * CharW, LineH
+			}
+			// what's found, on it
+			if Found.length > 0 {
+				draw_found L, Tx, Y
+			}
+			// its text, a part at a time, coloured
+			str T = Lines[L].copy
+			str State = state_at L
+			highlight Lang, T, State, Spans
+			long At = 0
+			// (what's chosen on this line, in bytes: drawn on the accent)
+			long SelFrom = -1
+			long SelUpto = -1
+			if Any && L >= L1 && L <= L2 {
+				SelFrom = L == L1 ? C1 : 0
+				SelUpto = L == L2 ? C2 : T.length
+			}
+			for S in Spans {
+				if S.From > At {
+					draw_part T, At, S.From, Tx, Y, "", SelFrom, SelUpto
+				}
+				draw_part T, S.From, S.Upto, Tx, Y, S.Kind, SelFrom, SelUpto
+				At = S.Upto
+			}
+			if At < T.length {
+				draw_part T, At, T.length, Tx, Y, "", SelFrom, SelUpto
+			}
+			C.unclip
+		}
+		// the caret
+		if CaretOn && Line >= Top && Line < Top + Shown && Asking == "" {
+			double Cx = Tx + (double)visual_col(Line, Col) * CharW - Left
+			if Cx >= Gx {
+				C.set_color ACCENT
+				C.fill_rectangle Cx - 1.0, Ty + (double)(Line - Top) * LineH - 2.0, 2.0, LineH
+			}
+		}
+		C.unclip
+		zone_add Gx, Y0, W - Gx, Bottom - Y0, "text"
+	}
+
+	// a part of a line, in its colour; what of it is chosen, on the accent
+	void draw_part const str &T, long From, long Upto, double Tx, double Y, const str &Kind, long SelFrom, long SelUpto {
+		if Upto <= From {
+			return
+		}
+		if SelUpto > SelFrom && SelFrom < Upto && SelUpto > From {
+			long A = SelFrom > From ? SelFrom : From
+			long B = SelUpto < Upto ? SelUpto : Upto
+			draw_run T, From, A, Tx, Y, Kind, false
+			draw_run T, A, B, Tx, Y, Kind, true
+			draw_run T, B, Upto, Tx, Y, Kind, false
+			return
+		}
+		draw_run T, From, Upto, Tx, Y, Kind, false
+	}
+
+	void draw_run const str &T, long From, long Upto, double Tx, double Y, const str &Kind, bool OnChoice {
+		if Upto <= From {
+			return
+		}
+		long StartCol = visual_col_in T, From
+		str Part = shown_part T, From, Upto, StartCol
+		double X = Tx + (double)StartCol * CharW - Left
+		if X > (double)C.width {
+			return
+		}
+		C.set_font bold_kind(Kind) ? mono_bold : mono
+		C.set_color OnChoice ? ON_ACCENT.copy : colour_of(Kind)
+		C.write X, Y, Part
+	}
+
+	// (the column a byte's at, in a line's text)
+	long visual_col_in const str &T, long Byte {
+		long Col0 = 0
+		long Upto = Byte < T.length ? Byte : T.length
+		for I in Upto {
+			char Ch = T[I]
+			if Ch == '\t' {
+				Col0 = (Col0 / TabWidth + 1) * TabWidth
+			} else if ((int)Ch & 0xC0) != 0x80 {
+				Col0++
+			}
+		}
+		return Col0
+	}
+
+	void draw_found long L, double Tx, double Y {
+		str T = Lines[L].copy
+		str Low = T.lower
+		str Want = Found.lower
+		long At = find_from Low, Want, 0
+		while At >= 0 {
+			long From = visual_col L, At
+			long Upto = visual_col L, At + Want.length
+			C.set_color NEEDS_YOU
+			C.round_rectangle Tx + (double)From * CharW - Left - 1.0, Y - 2.0, (double)(Upto - From) * CharW + 2.0, LineH, 3.0
+			At = find_from Low, Want, At + Want.length
+		}
+	}
+
+	void draw_asking double W, double Bottom {
+		double Y = Bottom - 38.0
+		C.set_color FIELD
+		C.fill_rectangle 1.0, Y, W - 2.0, 37.0
+		C.set_color BORDER
+		C.fill_rectangle 1.0, Y, W - 2.0, 1.0
+		C.set_font "Sans 13"
+		C.set_color SUBTEXT
+		str Label = Asking == "find" ? "Find" : "Go to line"
+		C.write 16.0, Y + 11.0, Label
+		double Bx = 16.0 + C.text_width(Label) + 12.0
+		C.set_color CARD
+		C.fill_round_rectangle Bx, Y + 5.0, 320.0, 27.0, look.control_radius
+		C.set_color ACCENT
+		C.round_rectangle Bx, Y + 5.0, 320.0, 27.0, look.control_radius
+		C.set_font mono
+		C.set_color TEXT
+		C.write Bx + 8.0, Y + 9.0, look.fitted(C, Asked, 300.0)
+		if CaretOn {
+			C.fill_rectangle Bx + 8.0 + C.text_width(Asked) + 1.0, Y + 9.0, 1.5, 18.0
+		}
+		C.set_font "Sans 12"
+		C.set_color SUBTEXT
+		str Help = Asking == "find" ? "Enter: the next  ·  Shift+Enter: the one before  ·  Escape: done" : "Enter: go  ·  Escape: done"
+		C.write Bx + 336.0, Y + 12.0, look.fitted(C, Help, W - Bx - 352.0)
+	}
+
+	void draw_status double W, double Y {
+		look.card_at C, 0.0, Y, W, (double)STATUS_H
+		C.set_font "Sans 12"
+		C.set_color SUBTEXT
+		str Where = "Line " + (Line + 1).text + ", column " + (visual_col(Line, Col) + 1).text
+		if chosen_any {
+			Where = Where + "  ·  " + chosen_text.length.text + " chosen"
+		}
+		C.write 14.0, Y + 8.0, Where
+		if Said != "" {
+			C.set_color TEXT
+			C.write 14.0 + C.text_width(Where) + 24.0, Y + 8.0, Said
+		}
+		// the language (a click: the next)
+		C.set_color SUBTEXT
+		str Name = Lang.Name + "  ·  " + Lines.length.text + (Lines.length == 1 ? " line" : " lines")
+		double Nw = C.text_width Name
+		C.write W - 14.0 - Nw, Y + 8.0, Name
+		zone_add W - 20.0 - Nw, Y, Nw + 20.0, (double)STATUS_H, "language"
+	}
+
+	// ---- the mouse
+
+	str zone_at double X, double Y {
+		for Z in Zones {
+			if X >= Z.X && X < Z.X + Z.W && Y >= Z.Y && Y < Z.Y + Z.H {
+				return Z.What.copy
+			}
+		}
+		return ""
+	}
+
+	// the line and byte under a point in the text
+	void place_at double X, double Y, long &L, long &B {
+		double Ty = text_top + (Offering ? 44.0 : 0.0)
+		long Row = (long)((Y - Ty + 2.0) / LineH)
+		L = Top + (Row < 0 ? 0 : Row)
+		L = L >= Lines.length ? Lines.length - 1 : L
+		double Cols = (X - text_x + Left) / CharW
+		long Want = (long)(Cols + 0.5)
+		B = byte_at L, Want < 0 ? 0 : Want
+	}
+
+	void clicked {
+		double X = (double)C.mouse_x
+		double Y = (double)C.mouse_y
+		str What = zone_at X, Y
+		if What == "open" {
+			open_asked
+		} else if What == "save" {
+			save
+		} else if What == "print" {
+			print_asked
+		} else if What == "find" {
+			ask_for "find"
+		} else if What == "restore" {
+			restore_offered
+		} else if What == "discard" {
+			discard_offered
+		} else if What == "language" {
+			next_language
+		} else if What == "text" {
+			long L = 0
+			long B = 0
+			place_at X, Y, L, B
+			if C.clicks == 2 {
+				choose_word L, B
+			} else {
+				move_to L, B, gui.shift_held
+				Dragging = true
+			}
+		}
+		C.redraw
+	}
+
+	void moved {
+		if Dragging && gui.mouse_held && C.mouse_x >= 0 {
+			long L = 0
+			long B = 0
+			place_at (double)C.mouse_x, (double)C.mouse_y, L, B
+			move_to L, B, true
+		}
+	}
+
+	void released {
+		Dragging = false
+	}
+
+	void wheeled {
+		long Steps = (long)(C.wheel_steps * 3.0)
+		Top -= Steps
+		long Most = Lines.length - lines_shown
+		Top = Top > Most ? Most : Top
+		Top = Top < 0 ? 0 : Top
+		C.redraw
+	}
+
+	void choose_word long L, long B {
+		str T = Lines[L].copy
+		long From = B
+		long Upto = B
+		while From > 0 && is_word_char(T[From - 1]) {
+			From--
+		}
+		while Upto < T.length && is_word_char(T[Upto]) {
+			Upto++
+		}
+		AnchorLine = L
+		AnchorCol = From
+		Line = L
+		Col = Upto
+		C.redraw
+	}
+
+	// the language, the next of them (for a file its name doesn't say)
+	void next_language {
+		list str Names = language_names
+		long At = 0
+		for I in Names.length {
+			if Names[I] == Lang.Name {
+				At = I
+			}
+		}
+		Lang = language_named Names[(At + 1) % Names.length]
+		States.clear
+		StatesGood = 0
+		C.redraw
+	}
+
+	// ---- the keys
+
+	void typed {
+		str T = typed_text
+		if Asking != "" {
+			Asked = Asked + T
+			if Asking == "find" {
+				find_next true, true
+			}
+			C.redraw
+			return
+		}
+		replace_with T, true
+	}
+
+	void keyed {
+		str K = key
+		CaretOn = true
+		if Asking != "" && asking_key(K) {
+			C.redraw
+			return
+		}
+		bool Shift = K.starts_with("shift+") || K.starts_with("ctrl+shift+")
+		str Bare = K.replace("ctrl+", "").replace "shift+", ""
+		bool Ctrl = K.starts_with "ctrl+"
+		if K == "ctrl+s" {
+			save
+		} else if K == "ctrl+S" {
+			save_as
+		} else if K == "ctrl+o" {
+			open_asked
+		} else if K == "ctrl+n" {
+			new_file
+		} else if K == "ctrl+p" {
+			print_asked
+		} else if K == "ctrl+f" {
+			ask_for "find"
+		} else if K == "ctrl+g" {
+			ask_for "line"
+		} else if K == "ctrl+z" {
+			undo
+		} else if K == "ctrl+y" || K == "ctrl+Z" {
+			redo
+		} else if K == "ctrl+a" {
+			AnchorLine = 0
+			AnchorCol = 0
+			Line = Lines.length - 1
+			Col = Lines[Line].length
+			C.redraw
+		} else if K == "ctrl+c" {
+			if chosen_any {
+				gui.set_clipboard chosen_text
+			}
+		} else if K == "ctrl+x" {
+			if chosen_any {
+				gui.set_clipboard chosen_text
+				replace_with "", false
+			}
+		} else if K == "ctrl+v" {
+			str Pasted = gui.clipboard.replace "\r\n", "\n"
+			if Pasted.length > 0 {
+				Group++
+				Typing = false
+				replace_with Pasted, false
+			}
+		} else if K == "ctrl+=" || K == "ctrl++" || K == "ctrl+plus" {
+			text_size 1.0
+		} else if K == "ctrl+-" || K == "ctrl+minus" {
+			text_size -1.0
+		} else if K == "ctrl+0" {
+			Size = settings.number "cabtext", "size", 14
+			C.redraw
+		} else if K == "enter" {
+			// (the line's indent kept on the next)
+			str T = Lines[Line].copy
+			long I = 0
+			while I < T.length && I < Col && (T[I] == ' ' || T[I] == '\t') {
+				I++
+			}
+			str Indent = I > 0 ? T[0 to I - 1] : ""
+			Group++
+			replace_with "\n" + Indent, false
+		} else if K == "backspace" || K == "ctrl+backspace" {
+			if !chosen_any {
+				if Col > 0 {
+					AnchorCol = Ctrl ? word_left(Line, Col) : previous_letter(Lines[Line], Col)
+				} else if Line > 0 {
+					AnchorLine = Line - 1
+					AnchorCol = Lines[Line - 1].length
+				}
+			}
+			replace_with "", false
+		} else if K == "delete" || K == "ctrl+delete" {
+			if !chosen_any {
+				if Col < Lines[Line].length {
+					AnchorCol = Ctrl ? word_right(Line, Col) : next_letter(Lines[Line], Col)
+				} else if Line < Lines.length - 1 {
+					AnchorLine = Line + 1
+					AnchorCol = 0
+				}
+			}
+			replace_with "", false
+		} else if K == "tab" || K == "shift+tab" {
+			indent K == "shift+tab"
+		} else if Bare == "left" {
+			if chosen_any && !Shift {
+				collapse_to_start
+			} else if Col > 0 {
+				move_to Line, Ctrl ? word_left(Line, Col) : previous_letter(Lines[Line], Col), Shift
+			} else if Line > 0 {
+				move_to Line - 1, Lines[Line - 1].length, Shift
+			}
+			WantCol = visual_col Line, Col
+		} else if Bare == "right" {
+			if chosen_any && !Shift {
+				collapse_to_end
+			} else if Col < Lines[Line].length {
+				move_to Line, Ctrl ? word_right(Line, Col) : next_letter(Lines[Line], Col), Shift
+			} else if Line < Lines.length - 1 {
+				move_to Line + 1, 0, Shift
+			}
+			WantCol = visual_col Line, Col
+		} else if Bare == "up" {
+			if Line > 0 {
+				move_to Line - 1, byte_at(Line - 1, WantCol), Shift
+			} else {
+				move_to 0, 0, Shift
+			}
+		} else if Bare == "down" {
+			if Line < Lines.length - 1 {
+				move_to Line + 1, byte_at(Line + 1, WantCol), Shift
+			} else {
+				move_to Line, Lines[Line].length, Shift
+			}
+		} else if Bare == "page_up" {
+			long N = lines_shown - 1
+			Top = Top - N < 0 ? 0 : Top - N
+			move_to Line - N, byte_at(Line - N < 0 ? 0 : Line - N, WantCol), Shift
+		} else if Bare == "page_down" {
+			long N = lines_shown - 1
+			long Most = Lines.length - lines_shown
+			Top = Top + N > Most ? (Most < 0 ? 0 : Most) : Top + N
+			long To = Line + N >= Lines.length ? Lines.length - 1 : Line + N
+			move_to To, byte_at(To, WantCol), Shift
+		} else if Bare == "home" {
+			if Ctrl {
+				move_to 0, 0, Shift
+			} else {
+				// (the indent's end first, then the line's start)
+				str T = Lines[Line].copy
+				long I = 0
+				while I < T.length && (T[I] == ' ' || T[I] == '\t') {
+					I++
+				}
+				move_to Line, Col == I ? 0 : I, Shift
+			}
+			WantCol = visual_col Line, Col
+		} else if Bare == "end" {
+			if Ctrl {
+				move_to Lines.length - 1, Lines[Lines.length - 1].length, Shift
+			} else {
+				move_to Line, Lines[Line].length, Shift
+			}
+			WantCol = visual_col Line, Col
+		} else if K == "escape" {
+			if chosen_any {
+				AnchorLine = Line
+				AnchorCol = Col
+			}
+			Found = ""
+		}
+		C.redraw
+	}
+
+	void collapse_to_start {
+		if AnchorLine < Line || (AnchorLine == Line && AnchorCol < Col) {
+			Line = AnchorLine
+			Col = AnchorCol
+		}
+		AnchorLine = Line
+		AnchorCol = Col
+		show_caret
+	}
+
+	void collapse_to_end {
+		if AnchorLine > Line || (AnchorLine == Line && AnchorCol > Col) {
+			Line = AnchorLine
+			Col = AnchorCol
+		}
+		AnchorLine = Line
+		AnchorCol = Col
+		show_caret
+	}
+
+	long word_left long L, long B {
+		str T = Lines[L].copy
+		long I = B
+		while I > 0 && !is_word_char(T[I - 1]) {
+			I--
+		}
+		while I > 0 && is_word_char(T[I - 1]) {
+			I--
+		}
+		return I
+	}
+
+	long word_right long L, long B {
+		str T = Lines[L].copy
+		long I = B
+		while I < T.length && !is_word_char(T[I]) {
+			I++
+		}
+		while I < T.length && is_word_char(T[I]) {
+			I++
+		}
+		return I
+	}
+
+	// Tab: a tab put in (or, lines chosen, each indented); Shift+Tab, each line's indent taken back
+	void indent bool Back {
+		long First = Line < AnchorLine ? Line : AnchorLine
+		long Last = Line < AnchorLine ? AnchorLine : Line
+		if !Back && First == Last {
+			replace_with "\t", true
+			return
+		}
+		Group++
+		long Moved = 0
+		long WasCol = Col
+		for L in First to Last {
+			str T = Lines[L].copy
+			if Back {
+				long N = 0
+				if T.starts_with "\t" {
+					N = 1
+				} else {
+					while N < T.length && N < TabWidth && T[N] == ' ' {
+						N++
+					}
+				}
+				if N > 0 {
+					str Gone = T[0 to N - 1]
+					Undos.add edit{.Line = L, .Col = 0, .Removed = Gone, .Added = "", .Group = Group}
+					Lines[L] = T.length > N ? T[N to T.length - 1] : ""
+					if L == Line {
+						Moved = N
+					}
+				}
+			} else if T.length > 0 {
+				Undos.add edit{.Line = L, .Col = 0, .Removed = "", .Added = "\t", .Group = Group}
+				Lines[L] = "\t" + T
+			}
+		}
+		Redos.clear
+		changed_from First
+		// (the choice kept: every line, from the start of the first to the end of the last)
+		AnchorLine = First
+		AnchorCol = 0
+		Line = Last
+		Col = Lines[Last].length
+		if Back && First == Last {
+			// (one line: the caret stays where it was in it)
+			Col = WasCol - Moved < 0 ? 0 : WasCol - Moved
+			AnchorCol = Col
+		}
+		show_caret
+	}
+
+	void text_size double By {
+		Size += By
+		Size = Size < 8.0 ? 8.0 : (Size > 36.0 ? 36.0 : Size)
+		C.redraw
+	}
+
+	// ---- finding, and going to a line
+
+	void ask_for const str &What {
+		Asking = What.copy
+		Asked = What == "find" && chosen_any && !chosen_text.contains("\n") ? chosen_text : ""
+		C.redraw
+	}
+
+	// the box's own keys (true: it took the key)
+	bool asking_key const str &K {
+		if K == "escape" {
+			Asking = ""
+			Found = ""
+			return true
+		}
+		if K == "backspace" {
+			Asked = without_last Asked
+			if Asking == "find" {
+				find_next true, true
+			}
+			return true
+		}
+		if K == "enter" || K == "shift+enter" {
+			if Asking == "line" {
+				long N = Asked.is_long ? Asked.to_long : 0
+				Asking = ""
+				if N >= 1 {
+					move_to N - 1, 0, false
+					Top = N - 1 - lines_shown / 2
+					Top = Top < 0 ? 0 : Top
+				}
+				return true
+			}
+			find_next K == "enter", false
+			return true
+		}
+		if K == "ctrl+v" {
+			str Pasted = gui.clipboard
+			Asked = Asked + Pasted.replace("\n", " ")
+			return true
+		}
+		return K.length == 1
+	}
+
+	// the next place what's asked is found (or, Here, from where the
+	// choice starts, as it's typed); case doesn't matter
+	void find_next bool Forward, bool Here {
+		Found = Asked.copy
+		if Asked.length == 0 {
+			return
+		}
+		str Want = Asked.lower
+		long StartLine = Line
+		long StartCol = Col
+		if Here && chosen_any {
+			StartLine = Line < AnchorLine || (Line == AnchorLine && Col < AnchorCol) ? Line : AnchorLine
+			StartCol = Line < AnchorLine || (Line == AnchorLine && Col < AnchorCol) ? Col : AnchorCol
+		}
+		long N = Lines.length
+		for Step in N + 1 {
+			long L = 0
+			if Forward {
+				L = (StartLine + Step) % N
+			} else {
+				L = ((StartLine - Step) % N + N) % N
+			}
+			str Low = Lines[L].lower
+			long At = -1
+			if Forward {
+				long From = Step == 0 ? (Here ? StartCol : StartCol) : 0
+				if Step == 0 && !Here && chosen_any {
+					From = Col
+				}
+				At = find_from Low, Want, From
+			} else {
+				long Before = Step == 0 ? (chosen_any ? (Col < AnchorCol ? Col : AnchorCol) : Col) : Low.length
+				long I = find_from Low, Want, 0
+				while I >= 0 && I + Want.length <= Before {
+					At = I
+					I = find_from Low, Want, I + 1
+				}
+			}
+			if At >= 0 {
+				AnchorLine = L
+				AnchorCol = At
+				Line = L
+				Col = At + Want.length
+				show_caret
+				return
+			}
+		}
+		say "Not found"
+	}
+}
+
+// ---- small helpers
+
+str name_of const str &Path {
+	long Slash = -1
+	for I in Path.length {
+		if Path[I] == '/' {
+			Slash = I
+		}
+	}
+	if Slash < 0 || Slash + 1 >= Path.length {
+		return Path.copy
+	}
+	return Path[Slash + 1 to Path.length - 1]
+}
+
+// the next letter's start after byte I (a letter can be several bytes)
+long next_letter const str &T, long I {
+	long N = I + 1
+	while N < T.length && ((int)T[N] & 0xC0) == 0x80 {
+		N++
+	}
+	return N
+}
+
+long previous_letter const str &T, long I {
+	long N = I - 1
+	while N > 0 && ((int)T[N] & 0xC0) == 0x80 {
+		N--
+	}
+	return N < 0 ? 0 : N
+}
+
+str without_last const str &Text {
+	if Text.length == 0 {
+		return ""
+	}
+	long N = previous_letter Text, Text.length
+	return N > 0 ? Text[0 to N - 1] : ""
+}
+
+int main int Argc, str Argv[] {
+	cabtext W
+	if Argc > 1 && Argv[1].length > 0 {
+		str File = Argv[1].copy
+		if !File.starts_with("/") {
+			File = directories.current + "/" + File
+		}
+		W.Opening = File
+	}
+	W.run
+	return 0
+}

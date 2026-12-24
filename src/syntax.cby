@@ -1,0 +1,849 @@
+// syntax.cby -- CabText's colours: what each part of a line is (a word
+// the language keeps, a string, a comment, a number, a tag...), by the
+// rules of the file's language, found from its name.
+//
+// A line is read on its own, but for what carries on from the line before
+// it (a comment not yet ended, a Markdown code block, an HTML tag over two
+// lines): that's its state, "" for none, which reading a line gives for
+// the next.
+//
+//	language L = language_for "notes.md"
+//	list span Spans
+//	str Next = highlight L, Line, "", Spans
+//
+// Each span is a part of the line, from byte From up to (not taking in)
+// Upto, and its kind: "keyword", "type", "constant", "function", "string",
+// "number", "comment", "preproc", "tag", "attribute", "heading", "strong",
+// "emphasis", "code", "link", "key", "section", "quote", "list", "added",
+// "removed", "variable". What isn't in a span is plain text.
+
+struct span {
+	long From
+	long Upto
+	str Kind
+}
+
+struct language {
+	str Name                  // as the status says it: "Cabby", "C", "Markdown"
+	str Style                 // how it's read: "code", "markup", "markdown", "config", "diff", "plain"
+	list str LineComments     // "//", "#"
+	str BlockStart            // "/*" ("": none)
+	str BlockEnd              // "*/"
+	list str Quotes           // "\"", "'", "`"
+	list str Keywords
+	list str Types
+	list str Constants
+	bool Preproc              // a line starting # is the preprocessor's (C's)
+	bool Variables            // $NAME and ${NAME} are variables (a shell's, a Makefile's)
+	bool Calls                // a word before ( is a function's
+	bool Keys                 // "name": before a colon is a key (JSON's)
+}
+
+// ---- the languages
+
+language plain_language {
+	return language{.Name = "Plain text", .Style = "plain"}
+}
+
+language cabby_language {
+	language L
+	L.Name = "Cabby"
+	L.Style = "code"
+	L.LineComments = {"//"}
+	L.BlockStart = "/*"
+	L.BlockEnd = "*/"
+	L.Quotes = {"\"", "'"}
+	L.Keywords = {"if", "else", "switch", "while", "until", "do", "for", "in", "to", "down", "by", "return", "break", "continue", "goto",
+		"case", "default", "sizeof", "use", "local", "is", "not", "and", "or", "self", "new", "delete"}
+	L.Types = {"char", "short", "int", "long", "float", "double", "void", "bool", "str", "signed", "unsigned", "handler", "list", "link",
+		"lookup", "file", "directory", "process", "address", "timer", "moment", "duration", "date", "time_of_day", "date_time", "weekday",
+		"month", "json", "bytes", "element", "html", "xml", "const", "static", "register", "volatile", "extern", "struct", "union", "enum",
+		"object", "aka", "callback", "inner", "library", "auto", "typedef"}
+	L.Constants = {"true", "false", "none"}
+	L.Calls = true
+	return L
+}
+
+list str c_keywords {
+	return {"if", "else", "switch", "while", "do", "for", "return", "break", "continue", "goto", "case", "default", "sizeof", "typedef",
+		"_Alignof", "_Generic", "_Static_assert", "static_assert", "alignof"}
+}
+
+list str c_types {
+	return {"char", "short", "int", "long", "float", "double", "void", "signed", "unsigned", "const", "static", "register", "volatile",
+		"extern", "struct", "union", "enum", "inline", "restrict", "auto", "bool", "_Bool", "size_t", "ssize_t", "int8_t", "int16_t",
+		"int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "intptr_t", "uintptr_t", "ptrdiff_t", "FILE", "_Atomic",
+		"_Thread_local", "thread_local", "off_t", "time_t", "wchar_t"}
+}
+
+language c_language {
+	language L
+	L.Name = "C"
+	L.Style = "code"
+	L.LineComments = {"//"}
+	L.BlockStart = "/*"
+	L.BlockEnd = "*/"
+	L.Quotes = {"\"", "'"}
+	L.Keywords = c_keywords
+	L.Types = c_types
+	L.Constants = {"NULL", "true", "false", "nullptr", "EOF", "stdin", "stdout", "stderr"}
+	L.Preproc = true
+	L.Calls = true
+	return L
+}
+
+language cpp_language {
+	language L = c_language
+	L.Name = "C++"
+	list str More = {"class", "namespace", "template", "typename", "public", "private", "protected", "virtual", "override", "new",
+		"delete", "this", "try", "catch", "throw", "using", "operator", "friend", "explicit", "constexpr", "noexcept", "decltype",
+		"static_cast", "dynamic_cast", "reinterpret_cast", "const_cast", "co_await", "co_return", "co_yield", "final", "mutable"}
+	for W in More {
+		L.Keywords.add W.copy
+	}
+	L.Types.add "std"
+	L.Types.add "string"
+	L.Types.add "vector"
+	return L
+}
+
+language shell_language {
+	language L
+	L.Name = "Shell"
+	L.Style = "code"
+	L.LineComments = {"#"}
+	L.Quotes = {"\"", "'", "`"}
+	L.Keywords = {"if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "return",
+		"break", "continue", "select", "time", "local", "export", "readonly", "declare", "set", "unset", "shift", "exit", "source", "alias",
+		"trap", "eval", "exec", "cd", "echo", "printf", "read", "test"}
+	L.Constants = {"true", "false"}
+	L.Variables = true
+	return L
+}
+
+language python_language {
+	language L
+	L.Name = "Python"
+	L.Style = "code"
+	L.LineComments = {"#"}
+	L.BlockStart = "\"\"\""
+	L.BlockEnd = "\"\"\""
+	L.Quotes = {"\"", "'"}
+	L.Keywords = {"and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except",
+		"finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return",
+		"try", "while", "with", "yield", "match", "case", "self"}
+	L.Types = {"int", "float", "str", "bool", "list", "dict", "set", "tuple", "bytes", "object", "type"}
+	L.Constants = {"True", "False", "None"}
+	L.Calls = true
+	return L
+}
+
+language javascript_language {
+	language L
+	L.Name = "JavaScript"
+	L.Style = "code"
+	L.LineComments = {"//"}
+	L.BlockStart = "/*"
+	L.BlockEnd = "*/"
+	L.Quotes = {"\"", "'", "`"}
+	L.Keywords = {"break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "export",
+		"extends", "finally", "for", "function", "if", "import", "in", "instanceof", "let", "new", "return", "super", "switch", "this",
+		"throw", "try", "typeof", "var", "void", "while", "with", "yield", "async", "await", "of", "static", "get", "set", "from"}
+	L.Types = {"number", "string", "boolean", "any", "unknown", "never", "interface", "type", "enum", "Array", "Object", "Promise"}
+	L.Constants = {"true", "false", "null", "undefined", "NaN", "Infinity"}
+	L.Calls = true
+	return L
+}
+
+language css_language {
+	language L
+	L.Name = "CSS"
+	L.Style = "code"
+	L.BlockStart = "/*"
+	L.BlockEnd = "*/"
+	L.Quotes = {"\"", "'"}
+	L.Keywords = {"important", "media", "import", "keyframes", "font-face", "supports"}
+	L.Constants = {"none", "auto", "inherit", "initial", "unset", "transparent"}
+	L.Keys = true
+	return L
+}
+
+language json_language {
+	language L
+	L.Name = "JSON"
+	L.Style = "code"
+	L.Quotes = {"\""}
+	L.Constants = {"true", "false", "null"}
+	L.Keys = true
+	return L
+}
+
+language config_language {
+	language L
+	L.Name = "Config"
+	L.Style = "config"
+	L.LineComments = {"#", ";"}
+	L.Quotes = {"\"", "'"}
+	L.Constants = {"true", "false", "yes", "no", "on", "off", "none", "null"}
+	L.Variables = true
+	return L
+}
+
+language yaml_language {
+	language L = config_language
+	L.Name = "YAML"
+	L.LineComments = {"#"}
+	return L
+}
+
+language makefile_language {
+	language L
+	L.Name = "Makefile"
+	L.Style = "config"
+	L.LineComments = {"#"}
+	L.Quotes = {"\"", "'"}
+	L.Keywords = {"ifeq", "ifneq", "ifdef", "ifndef", "else", "endif", "include", "define", "endef", "export", "override", "PHONY"}
+	L.Variables = true
+	return L
+}
+
+language html_language {
+	language L
+	L.Name = "HTML"
+	L.Style = "markup"
+	L.BlockStart = "<!--"
+	L.BlockEnd = "-->"
+	L.Quotes = {"\"", "'"}
+	return L
+}
+
+language xml_language {
+	language L = html_language
+	L.Name = "XML"
+	return L
+}
+
+language markdown_language {
+	language L
+	L.Name = "Markdown"
+	L.Style = "markdown"
+	return L
+}
+
+language diff_language {
+	language L
+	L.Name = "Diff"
+	L.Style = "diff"
+	return L
+}
+
+// every language, as the status's menu lists them
+list str language_names {
+	return {"Plain text", "Cabby", "C", "C++", "Shell", "Python", "JavaScript", "CSS", "JSON", "HTML", "XML", "Markdown", "Config",
+		"YAML", "Makefile", "Diff"}
+}
+
+language language_named const str &Name {
+	if Name == "Cabby" {
+		return cabby_language
+	} else if Name == "C" {
+		return c_language
+	} else if Name == "C++" {
+		return cpp_language
+	} else if Name == "Shell" {
+		return shell_language
+	} else if Name == "Python" {
+		return python_language
+	} else if Name == "JavaScript" {
+		return javascript_language
+	} else if Name == "CSS" {
+		return css_language
+	} else if Name == "JSON" {
+		return json_language
+	} else if Name == "HTML" {
+		return html_language
+	} else if Name == "XML" {
+		return xml_language
+	} else if Name == "Markdown" {
+		return markdown_language
+	} else if Name == "Config" {
+		return config_language
+	} else if Name == "YAML" {
+		return yaml_language
+	} else if Name == "Makefile" {
+		return makefile_language
+	} else if Name == "Diff" {
+		return diff_language
+	}
+	return plain_language
+}
+
+// the language of a file, by its name (and, with none to go by, its first
+// line: "#!/bin/sh", "<?xml")
+language language_for const str &Path, const str &FirstLine {
+	str Name = Path.copy
+	long Slash = -1
+	for I in Path.length {
+		if Path[I] == '/' {
+			Slash = I
+		}
+	}
+	if Slash >= 0 && Slash + 1 < Path.length {
+		Name = Path[Slash + 1 to Path.length - 1]
+	}
+	str Lower = Name.lower
+	str Ext = ""
+	long Dot = -1
+	for I in Lower.length {
+		if Lower[I] == '.' {
+			Dot = I
+		}
+	}
+	if Dot > 0 && Dot + 1 < Lower.length {
+		Ext = Lower[Dot + 1 to Lower.length - 1]
+	}
+	if Ext == "cby" || Ext == "hby" {
+		return cabby_language
+	} else if Ext == "c" || Ext == "h" {
+		return c_language
+	} else if Ext == "cpp" || Ext == "cc" || Ext == "cxx" || Ext == "hpp" || Ext == "hh" || Ext == "hxx" {
+		return cpp_language
+	} else if Ext == "sh" || Ext == "bash" || Ext == "zsh" || Lower == ".bashrc" || Lower == ".profile" || Lower == ".zshrc" || Lower == ".bash_profile" {
+		return shell_language
+	} else if Ext == "py" {
+		return python_language
+	} else if Ext == "js" || Ext == "mjs" || Ext == "cjs" || Ext == "ts" {
+		return javascript_language
+	} else if Ext == "css" {
+		return css_language
+	} else if Ext == "json" {
+		return json_language
+	} else if Ext == "html" || Ext == "htm" || Ext == "xhtml" {
+		return html_language
+	} else if Ext == "xml" || Ext == "svg" || Ext == "xsl" || Ext == "plist" || Ext == "ui" || Ext == "glade" || Ext == "xbel" {
+		return xml_language
+	} else if Ext == "md" || Ext == "markdown" {
+		return markdown_language
+	} else if Ext == "yml" || Ext == "yaml" {
+		return yaml_language
+	} else if Ext == "diff" || Ext == "patch" {
+		return diff_language
+	} else if Lower == "makefile" || Lower == "gnumakefile" || Ext == "mk" {
+		return makefile_language
+	} else if Ext == "conf" || Ext == "ini" || Ext == "cfg" || Ext == "toml" || Ext == "desktop" || Ext == "service" || Ext == "env" ||
+		Ext == "properties" || Ext == "settings" || Ext == "rc" || Lower == "config" || Lower == ".gitconfig" || Lower == ".gitignore" {
+		return config_language
+	}
+	str First = FirstLine.trim
+	if First.starts_with "#!" {
+		if First.contains "python" {
+			return python_language
+		}
+		return shell_language
+	} else if First.starts_with "<?xml" {
+		return xml_language
+	} else if First.lower.starts_with("<!doctype html") || First.lower.starts_with("<html") {
+		return html_language
+	}
+	return plain_language
+}
+
+// ---- reading a line
+
+bool is_word_start char C {
+	return (C >= 'a' && C <= 'z') || (C >= 'A' && C <= 'Z') || C == '_' || (int)C < 0 || (int)C >= 128
+}
+
+bool is_word_char char C {
+	return is_word_start(C) || (C >= '0' && C <= '9')
+}
+
+bool is_digit char C {
+	return C >= '0' && C <= '9'
+}
+
+// whether Text has Want at At
+bool has_at const str &Text, long At, const str &Want {
+	if Want.length == 0 || At + Want.length > Text.length {
+		return false
+	}
+	for I in Want.length {
+		if Text[At + I] != Want[I] {
+			return false
+		}
+	}
+	return true
+}
+
+// where Want next is in Text, from At on (-1: nowhere)
+long find_from const str &Text, const str &Want, long At {
+	long I = At
+	while I + Want.length <= Text.length {
+		if has_at Text, I, Want {
+			return I
+		}
+		I++
+	}
+	return -1
+}
+
+void add_span list span &Out, long From, long Upto, const str &Kind {
+	if Upto > From {
+		Out.add span{.From = From, .Upto = Upto, .Kind = Kind.copy}
+	}
+}
+
+// what the line is, in spans (Out, emptied first); what carries on to the
+// next line
+str highlight const language &L, const str &Line, const str &State, list span &Out {
+	Out.clear
+	if L.Style == "markdown" {
+		return markdown_line Line, State, Out
+	} else if L.Style == "markup" {
+		return markup_line L, Line, State, Out
+	} else if L.Style == "diff" {
+		diff_line Line, Out
+		return ""
+	} else if L.Style == "plain" {
+		return ""
+	}
+	return code_line L, Line, State, Out
+}
+
+// the end of a string started at At (its quote): just past its closing
+// quote, or the line's end
+long string_end const str &Line, long At, char Quote {
+	long I = At + 1
+	while I < Line.length {
+		if Line[I] == '\\' {
+			I += 2
+			continue
+		}
+		if Line[I] == Quote {
+			return I + 1
+		}
+		I++
+	}
+	return Line.length
+}
+
+// code: comments, strings, numbers, words (and a config file's sections and keys)
+str code_line const language &L, const str &Line, const str &State, list span &Out {
+	long I = 0
+	long N = Line.length
+	// (carried on: a comment not yet ended)
+	if State == "comment" {
+		long End = find_from Line, L.BlockEnd, 0
+		if End < 0 {
+			add_span Out, 0, N, "comment"
+			return "comment"
+		}
+		add_span Out, 0, End + L.BlockEnd.length, "comment"
+		I = End + L.BlockEnd.length
+	}
+	// (where the line's words start, past its indent)
+	long First = 0
+	while First < N && (Line[First] == ' ' || Line[First] == '\t') {
+		First++
+	}
+	if I == 0 && L.Preproc && First < N && Line[First] == '#' {
+		// the preprocessor's line (#include, #define): up to a comment
+		long End = N
+		long C1 = find_from Line, "//", First
+		long C2 = find_from Line, "/*", First
+		if C1 >= 0 && C1 < End {
+			End = C1
+		}
+		if C2 >= 0 && C2 < End {
+			End = C2
+		}
+		// (#include <...>'s file, as a string)
+		long Open = find_from Line, "<", First
+		if Open > 0 && Open < End && has_at(Line, First, "#include") {
+			long Close = find_from Line, ">", Open
+			if Close > Open && Close < End {
+				add_span Out, First, Open, "preproc"
+				add_span Out, Open, Close + 1, "string"
+				I = Close + 1
+				if End > I {
+					add_span Out, I, End, "preproc"
+				}
+				I = End
+			} else {
+				add_span Out, First, End, "preproc"
+				I = End
+			}
+		} else {
+			add_span Out, First, End, "preproc"
+			I = End
+		}
+	}
+	if L.Style == "config" && I == 0 && First < N {
+		// a config file's [section], and a key before = or :
+		char C = Line[First]
+		if C == '[' {
+			long Close = find_from Line, "]", First
+			if Close > First {
+				add_span Out, First, Close + 1, "section"
+				I = Close + 1
+			}
+		} else if !is_comment_start(L, Line, First) {
+			long K = First
+			while K < N && Line[K] != '=' && Line[K] != ':' && Line[K] != ' ' && Line[K] != '\t' {
+				K++
+			}
+			long Eq = K
+			while Eq < N && (Line[Eq] == ' ' || Line[Eq] == '\t') {
+				Eq++
+			}
+			// (=, :, and a Makefile's ?=, +=, := and !=)
+			bool Sets = Eq < N && (Line[Eq] == '=' || Line[Eq] == ':')
+			if !Sets && Eq + 1 < N && Line[Eq + 1] == '=' && (Line[Eq] == '?' || Line[Eq] == '+' || Line[Eq] == '!') {
+				Sets = true
+				Eq++
+			}
+			if K > First && Sets {
+				str Word = Line[First to K - 1]
+				add_span Out, First, K, L.Keywords.contains(Word) ? "keyword" : "key"
+				I = Eq + 1
+			}
+		}
+	}
+	while I < N {
+		char C = Line[I]
+		if C == ' ' || C == '\t' {
+			I++
+			continue
+		}
+		// a comment to the line's end
+		if is_comment_start L, Line, I {
+			add_span Out, I, N, "comment"
+			return ""
+		}
+		// a comment that may go on past it
+		if L.BlockStart.length > 0 && has_at(Line, I, L.BlockStart) {
+			long End = find_from Line, L.BlockEnd, I + L.BlockStart.length
+			if End < 0 {
+				add_span Out, I, N, "comment"
+				return "comment"
+			}
+			add_span Out, I, End + L.BlockEnd.length, "comment"
+			I = End + L.BlockEnd.length
+			continue
+		}
+		// a string
+		str One = Line[I to I]
+		if L.Quotes.contains One {
+			long End = string_end Line, I, C
+			// (JSON's and CSS's: before a colon, a key)
+			bool Key = false
+			if L.Keys {
+				long After = End
+				while After < N && (Line[After] == ' ' || Line[After] == '\t') {
+					After++
+				}
+				Key = After < N && Line[After] == ':'
+			}
+			add_span Out, I, End, Key ? "key" : "string"
+			I = End
+			continue
+		}
+		// a variable: $NAME, ${NAME}, $(NAME)
+		if L.Variables && C == '$' && I + 1 < N {
+			long End = I + 1
+			char D = Line[End]
+			if D == '{' || D == '(' {
+				char Close = D == '{' ? '}' : ')'
+				while End < N && Line[End] != Close {
+					End++
+				}
+				End = End < N ? End + 1 : N
+			} else {
+				while End < N && (is_word_char(Line[End]) || (End == I + 1 && (Line[End] == '@' || Line[End] == '?' || Line[End] == '#'))) {
+					End++
+				}
+			}
+			if End > I + 1 {
+				add_span Out, I, End, "variable"
+				I = End
+				continue
+			}
+		}
+		// a number (not inside a word): 12, 0x1F, 3.14, 1e9, 100px
+		if is_digit(C) || (C == '.' && I + 1 < N && is_digit(Line[I + 1])) {
+			if I == 0 || !is_word_char(Line[I - 1]) {
+				long End = I + 1
+				while End < N && (is_word_char(Line[End]) || Line[End] == '.' || Line[End] == '\'') {
+					End++
+				}
+				add_span Out, I, End, "number"
+				I = End
+				continue
+			}
+		}
+		// CSS's #hex colour
+		if L.Keys && C == '#' && I + 1 < N && is_word_char(Line[I + 1]) {
+			long End = I + 1
+			while End < N && is_word_char(Line[End]) {
+				End++
+			}
+			add_span Out, I, End, "number"
+			I = End
+			continue
+		}
+		// a word: kept by the language, a type, a constant, a function called
+		if is_word_start C {
+			long End = I + 1
+			while End < N && (is_word_char(Line[End]) || (L.Keys && Line[End] == '-')) {
+				End++
+			}
+			str Word = Line[I to End - 1]
+			if L.Keywords.contains Word {
+				add_span Out, I, End, "keyword"
+			} else if L.Types.contains Word {
+				add_span Out, I, End, "type"
+			} else if L.Constants.contains Word {
+				add_span Out, I, End, "constant"
+			} else if L.Keys {
+				// (CSS's property: a word before a colon)
+				long After = End
+				while After < N && Line[After] == ' ' {
+					After++
+				}
+				if After < N && Line[After] == ':' {
+					add_span Out, I, End, "key"
+				}
+			} else if L.Calls {
+				long After = End
+				while After < N && Line[After] == ' ' {
+					After++
+				}
+				if After < N && Line[After] == '(' {
+					add_span Out, I, End, "function"
+				}
+			}
+			I = End
+			continue
+		}
+		I++
+	}
+	return ""
+}
+
+bool is_comment_start const language &L, const str &Line, long At {
+	for M in L.LineComments {
+		if has_at Line, At, M {
+			// ("#" in a shell or config: only where a word would start)
+			if M == "#" && At > 0 && Line[At - 1] != ' ' && Line[At - 1] != '\t' {
+				return false
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// HTML and XML: tags, their attributes and values, comments, entities
+str markup_line const language &L, const str &Line, const str &State, list span &Out {
+	long I = 0
+	long N = Line.length
+	bool InTag = State == "tag"
+	if State == "comment" {
+		long End = find_from Line, L.BlockEnd, 0
+		if End < 0 {
+			add_span Out, 0, N, "comment"
+			return "comment"
+		}
+		add_span Out, 0, End + L.BlockEnd.length, "comment"
+		I = End + L.BlockEnd.length
+	}
+	while I < N {
+		char C = Line[I]
+		if InTag {
+			if C == '>' || (C == '/' && I + 1 < N && Line[I + 1] == '>') || (C == '?' && I + 1 < N && Line[I + 1] == '>') {
+				long End = C == '>' ? I + 1 : I + 2
+				add_span Out, I, End, "tag"
+				I = End
+				InTag = false
+				continue
+			}
+			if C == '"' || C == '\'' {
+				long End = I + 1
+				while End < N && Line[End] != C {
+					End++
+				}
+				End = End < N ? End + 1 : N
+				add_span Out, I, End, "string"
+				I = End
+				continue
+			}
+			if is_word_start C {
+				long End = I + 1
+				while End < N && (is_word_char(Line[End]) || Line[End] == '-' || Line[End] == ':' || Line[End] == '.') {
+					End++
+				}
+				add_span Out, I, End, "attribute"
+				I = End
+				continue
+			}
+			I++
+			continue
+		}
+		if has_at Line, I, "<!--" {
+			long End = find_from Line, "-->", I + 4
+			if End < 0 {
+				add_span Out, I, N, "comment"
+				return "comment"
+			}
+			add_span Out, I, End + 3, "comment"
+			I = End + 3
+			continue
+		}
+		if C == '<' && I + 1 < N && (is_word_start(Line[I + 1]) || Line[I + 1] == '/' || Line[I + 1] == '!' || Line[I + 1] == '?') {
+			// the tag's name: <div, </div, <!DOCTYPE, <?xml
+			long End = I + 1
+			if Line[End] == '/' || Line[End] == '!' || Line[End] == '?' {
+				End++
+			}
+			while End < N && (is_word_char(Line[End]) || Line[End] == '-' || Line[End] == ':' || Line[End] == '.') {
+				End++
+			}
+			bool Special = Line[I + 1] == '!' || Line[I + 1] == '?'
+			add_span Out, I, End, Special ? "preproc" : "tag"
+			I = End
+			InTag = true
+			continue
+		}
+		if C == '&' {
+			long Semi = find_from Line, ";", I
+			if Semi > I && Semi - I <= 10 {
+				add_span Out, I, Semi + 1, "constant"
+				I = Semi + 1
+				continue
+			}
+		}
+		I++
+	}
+	return InTag ? "tag" : ""
+}
+
+// Markdown: headings, lists, quotes, code (blocks and `spans`), **strong**,
+// *emphasis*, [links](...)
+str markdown_line const str &Line, const str &State, list span &Out {
+	long N = Line.length
+	str Trimmed = Line.trim
+	if State == "fence" {
+		add_span Out, 0, N, "code"
+		return Trimmed.starts_with("```") || Trimmed.starts_with("~~~") ? "" : "fence"
+	}
+	if Trimmed.starts_with("```") || Trimmed.starts_with("~~~") {
+		add_span Out, 0, N, "code"
+		return "fence"
+	}
+	long First = 0
+	while First < N && (Line[First] == ' ' || Line[First] == '\t') {
+		First++
+	}
+	// (four spaces in, or a tab: a code block's line)
+	if First >= 4 || (First > 0 && Line[0] == '\t') {
+		add_span Out, 0, N, "code"
+		return ""
+	}
+	if First < N && Line[First] == '#' {
+		add_span Out, First, N, "heading"
+		return ""
+	}
+	if First < N && Line[First] == '>' {
+		add_span Out, First, N, "quote"
+		return ""
+	}
+	if Trimmed == "---" || Trimmed == "***" || Trimmed == "___" {
+		add_span Out, First, N, "list"
+		return ""
+	}
+	long I = First
+	// a list's mark: -, *, + or 1. at the start
+	if First + 1 < N && (Line[First] == '-' || Line[First] == '*' || Line[First] == '+') && Line[First + 1] == ' ' {
+		add_span Out, First, First + 1, "list"
+		I = First + 2
+	} else {
+		long D = First
+		while D < N && is_digit(Line[D]) {
+			D++
+		}
+		if D > First && D + 1 < N && (Line[D] == '.' || Line[D] == ')') && Line[D + 1] == ' ' {
+			add_span Out, First, D + 1, "list"
+			I = D + 2
+		}
+	}
+	while I < N {
+		char C = Line[I]
+		if C == '\\' {
+			I += 2
+			continue
+		}
+		if C == '`' {
+			long End = find_from Line, "`", I + 1
+			if End > I {
+				add_span Out, I, End + 1, "code"
+				I = End + 1
+				continue
+			}
+		}
+		if (C == '*' || C == '_') && I + 1 < N && Line[I + 1] == C {
+			str Two = C == '*' ? "**" : "__"
+			long End = find_from Line, Two, I + 2
+			if End > I + 2 {
+				add_span Out, I, End + 2, "strong"
+				I = End + 2
+				continue
+			}
+		}
+		if (C == '*' || C == '_') && I + 1 < N && Line[I + 1] != ' ' && (I == 0 || !is_word_char(Line[I - 1])) {
+			str One = C == '*' ? "*" : "_"
+			long End = find_from Line, One, I + 1
+			if End > I + 1 {
+				add_span Out, I, End + 1, "emphasis"
+				I = End + 1
+				continue
+			}
+		}
+		if C == '[' || (C == '!' && I + 1 < N && Line[I + 1] == '[') {
+			long Open = C == '!' ? I + 1 : I
+			long Close = find_from Line, "]", Open + 1
+			if Close > Open && Close + 1 < N && Line[Close + 1] == '(' {
+				long End = find_from Line, ")", Close + 2
+				if End > Close {
+					add_span Out, I, Close + 1, "link"
+					add_span Out, Close + 1, End + 1, "string"
+					I = End + 1
+					continue
+				}
+			}
+		}
+		if C == '<' && (has_at(Line, I + 1, "http") || has_at(Line, I + 1, "mailto:")) {
+			long End = find_from Line, ">", I + 1
+			if End > I {
+				add_span Out, I, End + 1, "link"
+				I = End + 1
+				continue
+			}
+		}
+		I++
+	}
+	return ""
+}
+
+// a diff: what's added, what's taken out, where (@@)
+void diff_line const str &Line, list span &Out {
+	long N = Line.length
+	if Line.starts_with("+++") || Line.starts_with("---") || Line.starts_with("diff ") || Line.starts_with("index ") {
+		add_span Out, 0, N, "heading"
+	} else if Line.starts_with "@@" {
+		add_span Out, 0, N, "keyword"
+	} else if Line.starts_with "+" {
+		add_span Out, 0, N, "added"
+	} else if Line.starts_with "-" {
+		add_span Out, 0, N, "removed"
+	}
+}

@@ -1,0 +1,6 @@
+// CabText's settings, as Cabsettings' Programs page shows them (use
+// settings): kept in ~/.config/cabtext/settings, read as it starts
+name CabText
+icon doc
+size | number 8 36 | 14 | The text's size
+tab | number 1 16 | 4 | How many columns a tab is
