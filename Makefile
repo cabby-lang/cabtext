@@ -27,15 +27,38 @@ check:
 test: cabtext
 	tests/run.sh ./cabtext
 
+# CabText as a Mac app (CabText.app: its icon in Launchpad, the Dock and
+# Spotlight), made by Cabby's cabby-mac-app; make install on a Mac puts it
+# in /Applications (APPLICATIONS=~/Applications: your own alone)
+APPLICATIONS ?= /Applications
+# (beside the cabby it's built with, if that's Cabby's own folder; else installed)
+CABBY_MAC_APP ?= $(if $(wildcard $(dir $(CABBY))tools/cabby-mac-app),$(dir $(CABBY))tools/cabby-mac-app,cabby-mac-app)
+CabText.app: cabtext data/cabtext.svg
+	$(CABBY_MAC_APP) CabText ./cabtext data/cabtext.svg --files "To open and save your files there."
+
 install: cabtext
-	install -Dm755 cabtext $(DESTDIR)$(PREFIX)/bin/cabtext
-	install -Dm644 cabtext.desktop $(DESTDIR)$(PREFIX)/share/applications/cabtext.desktop
-	install -Dm644 data/cabtext.settings $(DESTDIR)$(PREFIX)/share/cabby/settings/cabtext.settings
+	mkdir -p $(dir $(DESTDIR)$(PREFIX)/bin/cabtext)
+	install -m755 cabtext $(DESTDIR)$(PREFIX)/bin/cabtext
+	mkdir -p $(dir $(DESTDIR)$(PREFIX)/share/applications/cabtext.desktop)
+	install -m644 cabtext.desktop $(DESTDIR)$(PREFIX)/share/applications/cabtext.desktop
+	mkdir -p $(dir $(DESTDIR)$(PREFIX)/share/cabby/settings/cabtext.settings)
+	install -m644 data/cabtext.settings $(DESTDIR)$(PREFIX)/share/cabby/settings/cabtext.settings
+ifeq ($(shell uname -s),Darwin)
+	@# (on a Mac: CabText.app in Applications, opened from Launchpad and the Dock)
+	@# (with a Cabby that has cabby-mac-app, 1.114 or newer: else said, and left)
+	@if command -v $(CABBY_MAC_APP) > /dev/null 2>&1; then \
+		$(MAKE) CabText.app && mkdir -p $(DESTDIR)$(APPLICATIONS) && rm -rf $(DESTDIR)$(APPLICATIONS)/CabText.app && \
+		cp -R CabText.app $(DESTDIR)$(APPLICATIONS)/CabText.app && \
+		echo "CabText is in $(APPLICATIONS): open it from Launchpad or Spotlight (and keep it in the Dock)"; \
+	else echo "No CabText.app: this Cabby hasn't cabby-mac-app (it's in 1.114 and newer)"; fi
+endif
 
 uninstall:
+	rm -rf $(DESTDIR)$(APPLICATIONS)/CabText.app
 	rm -f $(DESTDIR)$(PREFIX)/bin/cabtext $(DESTDIR)$(PREFIX)/share/applications/cabtext.desktop $(DESTDIR)$(PREFIX)/share/cabby/settings/cabtext.settings
 
 clean:
 	rm -f cabtext
+	rm -rf CabText.app
 
 .PHONY: all check test install uninstall clean
