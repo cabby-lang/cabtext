@@ -713,6 +713,10 @@ object cabtext : gui.window {
 	}
 
 	void zone_add double X, double Y, double W, double H, const str &What {
+		// (lit with the mouse over it: it does something when clicked)
+		if What != "text" {
+			C.clickable X, Y, W, H
+		}
 		Zones.add zone{.X = X, .Y = Y, .W = W, .H = H, .What = What.copy}
 	}
 
