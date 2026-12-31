@@ -742,6 +742,10 @@ object cabtext : gui.window {
 		draw_text W, Y, Bottom
 		if Asking != "" {
 			draw_asking W, Bottom
+		} else {
+			// (on a phone, only a touch on the text brings the keyboard
+			// back: not one on the bar's buttons, or the status)
+			C.set_typing_at 0.0, Y, W, Bottom - Y
 		}
 		draw_status W, H - (double)STATUS_H
 	}
@@ -943,6 +947,7 @@ object cabtext : gui.window {
 		double Bx = 16.0 + C.text_width(Label) + 12.0
 		C.set_color CARD
 		C.fill_round_rectangle Bx, Y + 5.0, 320.0, 27.0, look.control_radius
+		C.set_typing_at Bx, Y + 5.0, 320.0, 27.0
 		C.set_color ACCENT
 		C.round_rectangle Bx, Y + 5.0, 320.0, 27.0, look.control_radius
 		C.set_font mono
