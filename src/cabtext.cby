@@ -90,6 +90,17 @@ object cabtext : gui.window {
 	bool CaretOn = true        // the caret shown
 	str Opening                // the file to open as it starts (cabtext FILE)
 
+	// a card's edge: lit on every card while the window has the keys (as
+	// Cabpatch's border would be, round the whole window), plain without
+	str card_edge const {
+		return has_focus ? ACCENT.copy : BORDER.copy
+	}
+
+	// (the keys come or go: its cards drawn again, lit or not)
+	void keys_moved {
+		C.redraw
+	}
+
 	void build {
 		set_title "CabText"
 		set_size 900, 680
@@ -117,6 +128,7 @@ object cabtext : gui.window {
 			str File = Opening.copy
 			open_file File
 		}
+		on_focus keys_moved
 	}
 
 	// ---- the file
@@ -721,6 +733,7 @@ object cabtext : gui.window {
 	}
 
 	void draw {
+		str CardEdge = card_edge
 		Zones.clear
 		C.fill_with look.window_fill
 		C.set_font mono
@@ -733,7 +746,7 @@ object cabtext : gui.window {
 		// the text's card
 		double Y0 = (double)TOP_H + G
 		double Bottom = H - (double)STATUS_H - G
-		look.card_at C, 0.0, Y0, W, Bottom - Y0
+		look.card_edged C, 0.0, Y0, W, Bottom - Y0, CardEdge
 		double Y = Y0
 		if Offering {
 			draw_offer W, Y
@@ -751,7 +764,8 @@ object cabtext : gui.window {
 	}
 
 	void draw_top double W {
-		look.card_at C, 0.0, 0.0, W, (double)TOP_H
+		str CardEdge = card_edge
+		look.card_edged C, 0.0, 0.0, W, (double)TOP_H, CardEdge
 		C.set_font "Sans Bold 14"
 		C.set_color TEXT
 		str Name = Path == "" ? "Untitled" : name_of(Path)
@@ -963,7 +977,8 @@ object cabtext : gui.window {
 	}
 
 	void draw_status double W, double Y {
-		look.card_at C, 0.0, Y, W, (double)STATUS_H
+		str CardEdge = card_edge
+		look.card_edged C, 0.0, Y, W, (double)STATUS_H, CardEdge
 		C.set_font "Sans 12"
 		C.set_color SUBTEXT
 		str Where = "Line " + (Line + 1).text + ", column " + (visual_col(Line, Col) + 1).text
