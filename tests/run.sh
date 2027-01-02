@@ -75,7 +75,7 @@ mkdir -p "$WORK/bin"
 printf '#!/bin/sh\ncase "$1" in -e) echo Office ;; -d) echo "system default destination: Office" ;; esac\n' >"$WORK/bin/lpstat"
 printf '#!/bin/sh\necho "$@" >>"$LP_LOG"\nfor A in "$@"; do F="$A"; done\ncp "$F" "$LP_COPY"\necho "request id is Office-1 (1 file(s))"\n' >"$WORK/bin/lp"
 chmod +x "$WORK/bin/lpstat" "$WORK/bin/lp"
-LP_LOG=$WORK/lp.log LP_COPY=$WORK/printed PATH=$WORK/bin:$PATH run "press-key Ctrl+End; text  (unsaved); press-key Ctrl+p; wait 100; $(shot printing) press-key Return; wait 100;" "$F"
+(LP_LOG=$WORK/lp.log LP_COPY=$WORK/printed PATH=$WORK/bin:$PATH run "press-key Ctrl+End; text  (unsaved); press-key Ctrl+p; wait 100; $(shot printing) press-key Return; wait 100;" "$F") || exit 1
 grep -q "cabtext-print-notes.md" "$WORK/lp.log" 2>/dev/null || fail "Ctrl+P: sent to lp: $(cat "$WORK/lp.log" 2>&1)"
 grep -q "(unsaved)" "$WORK/printed" || fail "printed as it is, not as it was saved: $(cat "$WORK/printed")"
 ok "printing (Ctrl+P): what's shown, through the print dialog"
